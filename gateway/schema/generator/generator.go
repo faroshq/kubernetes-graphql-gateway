@@ -298,6 +298,11 @@ func (g *SchemaGenerator) addApplyYamlMutation(rootMutation *graphql.Object) {
 		Args:    resolver.ApplyYamlArgs(),
 		Resolve: g.resolver.ApplyYaml(),
 	})
+	rootMutation.AddFieldConfig("applyStatusYaml", &graphql.Field{
+		Type:    types.JSONStringScalar,
+		Args:    resolver.ApplyYamlArgs(),
+		Resolve: g.resolver.ApplyStatusYaml(),
+	})
 }
 
 func createGroupType(group, suffix string) *graphql.Object {

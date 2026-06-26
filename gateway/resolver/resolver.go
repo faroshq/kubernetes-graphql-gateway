@@ -468,6 +468,48 @@ func (r *Service) ApplyYaml() graphql.FieldResolveFn {
 	}
 }
 
+// ApplyStatusYaml merge-patches the status subresource of the object described
+// by the YAML. It is the status-subresource analogue of ApplyYaml: a plain
+// ApplyYaml reaches only the main resource, so the API server drops status for
+// resources that declare a status subresource. Exposed as the root mutation
+// applyStatusYaml — letting unstructured clients write status by sending a
+// serialized object, without a typed input-object selection set.
+func (r *Service) ApplyStatusYaml() graphql.FieldResolveFn {
+	return func(p graphql.ResolveParams) (any, error) {
+		ctx, span := otel.Tracer("").Start(p.Context, "ApplyStatusYaml")
+		defer span.End()
+
+		logger := log.FromContext(ctx).WithValues("operation", "applyStatus")
+
+		yamlStr, err := GetArg[string](p.Args, YamlArg, true)
+		if err != nil {
+			return nil, err
+		}
+		parsed, err := parseAndValidateYAML(yamlStr)
+		if err != nil {
+			return nil, err
+		}
+		obj := &unstructured.Unstructured{Object: parsed}
+		gvk := obj.GetObjectKind().GroupVersionKind()
+		if obj.GetName() == "" {
+			return nil, fmt.Errorf("applyStatusYaml requires metadata.name")
+		}
+
+		// Merge-patch the status subresource. The status endpoint applies only
+		// the status field, so sending the whole object (incl. spec) is safe.
+		patchData, err := json.Marshal(parsed)
+		if err != nil {
+			return nil, fmt.Errorf("marshal status patch: %w", err)
+		}
+		patch := client.RawPatch(types.MergePatchType, patchData)
+		if err := r.runtimeClient.Status().Patch(ctx, obj, patch, &client.SubResourcePatchOptions{}); err != nil {
+			logger.WithValues("kind", gvk.Kind, "name", obj.GetName()).Error(err, "Failed to patch status")
+			return nil, fmt.Errorf("failed to patch status %s/%s: %w", gvk.Kind, obj.GetName(), err)
+		}
+		return obj.Object, nil
+	}
+}
+
 func (r *Service) CommonResolver() graphql.FieldResolveFn {
 	return func(p graphql.ResolveParams) (any, error) {
 		return p.Source, nil
