@@ -240,6 +240,46 @@ func (r *Service) CreateItem(gvk schema.GroupVersionKind, scope v1.ResourceScope
 	}
 }
 
+// buildItemPatch parses the shared update arguments (name, namespace, object,
+// dryRun) into a target object and a merge patch. Shared by UpdateItem and
+// UpdateItemStatus, which differ only in whether they patch the main resource
+// or its status subresource.
+func buildItemPatch(p graphql.ResolveParams, gvk schema.GroupVersionKind, scope v1.ResourceScope) (*unstructured.Unstructured, client.Patch, []string, error) {
+	name, err := GetArg[string](p.Args, NameArg, true)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	objectInput := p.Args[ObjectArg].(map[string]any)
+	patchData, err := json.Marshal(objectInput)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to marshal object input: %w", err)
+	}
+
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(gvk)
+	obj.SetName(name)
+
+	if isResourceNamespaceScoped(scope) {
+		namespace, err := GetArg[string](p.Args, NamespaceArg, true)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		obj.SetNamespace(namespace)
+	}
+
+	dryRunBool, err := GetArg[bool](p.Args, DryRunArg, false)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var dryRun []string
+	if dryRunBool {
+		dryRun = []string{"All"}
+	}
+
+	return obj, client.RawPatch(types.MergePatchType, patchData), dryRun, nil
+}
+
 func (r *Service) UpdateItem(gvk schema.GroupVersionKind, scope v1.ResourceScope) graphql.FieldResolveFn {
 	return func(p graphql.ResolveParams) (any, error) {
 		logger := log.FromContext(p.Context)
@@ -248,41 +288,40 @@ func (r *Service) UpdateItem(gvk schema.GroupVersionKind, scope v1.ResourceScope
 
 		logger = logger.WithValues("operation", "update", "kind", gvk.Kind)
 
-		name, err := GetArg[string](p.Args, NameArg, true)
+		obj, patch, dryRun, err := buildItemPatch(p, gvk, scope)
 		if err != nil {
 			return nil, err
 		}
 
-		objectInput := p.Args[ObjectArg].(map[string]any)
-		patchData, err := json.Marshal(objectInput)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal object input: %w", err)
-		}
-
-		obj := &unstructured.Unstructured{}
-		obj.SetGroupVersionKind(gvk)
-		obj.SetName(name)
-
-		if isResourceNamespaceScoped(scope) {
-			namespace, err := GetArg[string](p.Args, NamespaceArg, true)
-			if err != nil {
-				return nil, err
-			}
-			obj.SetNamespace(namespace)
-		}
-
-		dryRunBool, err := GetArg[bool](p.Args, DryRunArg, false)
-		if err != nil {
-			return nil, err
-		}
-		var dryRun []string
-		if dryRunBool {
-			dryRun = []string{"All"}
-		}
-
-		patch := client.RawPatch(types.MergePatchType, patchData)
 		if err := r.runtimeClient.Patch(ctx, obj, patch, &client.PatchOptions{DryRun: dryRun}); err != nil {
 			logger.Error(err, "Failed to patch object")
+			return nil, err
+		}
+
+		return obj.Object, nil
+	}
+}
+
+// UpdateItemStatus merge-patches the status subresource of an item. The schema
+// generator exposes it as update<Kind>Status. Unlike UpdateItem, a merge patch
+// here reaches the /status subresource, so status changes are not dropped by
+// the API server for resources that declare a status subresource. Resources
+// without one surface the API server's error to the caller.
+func (r *Service) UpdateItemStatus(gvk schema.GroupVersionKind, scope v1.ResourceScope) graphql.FieldResolveFn {
+	return func(p graphql.ResolveParams) (any, error) {
+		logger := log.FromContext(p.Context)
+		ctx, span := otel.Tracer("").Start(p.Context, "UpdateItemStatus", trace.WithAttributes(attribute.String("kind", gvk.Kind)))
+		defer span.End()
+
+		logger = logger.WithValues("operation", "updateStatus", "kind", gvk.Kind)
+
+		obj, patch, dryRun, err := buildItemPatch(p, gvk, scope)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := r.runtimeClient.Status().Patch(ctx, obj, patch, &client.SubResourcePatchOptions{PatchOptions: client.PatchOptions{DryRun: dryRun}}); err != nil {
+			logger.Error(err, "Failed to patch object status")
 			return nil, err
 		}
 

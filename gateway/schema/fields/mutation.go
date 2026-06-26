@@ -26,6 +26,12 @@ func (g *MutationGenerator) Generate(rc *ResourceContext, target *graphql.Object
 		Resolve: g.resolver.UpdateItem(rc.GVK, rc.Scope),
 	})
 
+	target.AddFieldConfig("update"+rc.SingularName+"Status", &graphql.Field{
+		Type:    rc.ResourceType,
+		Args:    resolver.UpdateArgs(rc.Scope, rc.InputType),
+		Resolve: g.resolver.UpdateItemStatus(rc.GVK, rc.Scope),
+	})
+
 	target.AddFieldConfig("delete"+rc.SingularName, &graphql.Field{
 		Type:    graphql.Boolean,
 		Args:    resolver.DeleteArgs(rc.Scope),
