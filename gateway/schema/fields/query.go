@@ -39,4 +39,10 @@ func (g *QueryGenerator) Generate(rc *ResourceContext, target *graphql.Object) {
 		Args:    itemArgs,
 		Resolve: g.resolver.GetItemAsYAML(rc.GVK, rc.Scope),
 	})
+
+	target.AddFieldConfig(rc.PluralName+"Yaml", &graphql.Field{
+		Type:    graphql.NewNonNull(graphql.String),
+		Args:    listArgs,
+		Resolve: g.resolver.ListItemsAsYAML(rc.GVK, rc.Scope),
+	})
 }

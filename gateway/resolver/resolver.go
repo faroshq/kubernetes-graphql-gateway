@@ -191,6 +191,34 @@ func (r *Service) GetItemAsYAML(gvk schema.GroupVersionKind, scope v1.ResourceSc
 	}
 }
 
+// ListItemsAsYAML is the list analogue of GetItemAsYAML: it runs ListItems and
+// returns the items as a YAML sequence of objects. The schema generator exposes
+// it as <Plural>Yaml. Unstructured clients can decode the result without
+// enumerating every field in a typed selection set (which the typed list field
+// requires).
+func (r *Service) ListItemsAsYAML(gvk schema.GroupVersionKind, scope v1.ResourceScope) graphql.FieldResolveFn {
+	return func(p graphql.ResolveParams) (any, error) {
+		_, span := otel.Tracer("").Start(p.Context, "ListItemsAsYAML", trace.WithAttributes(attribute.String("kind", gvk.Kind)))
+		defer span.End()
+
+		out, err := r.ListItems(gvk, scope)(p)
+		if err != nil {
+			return "", err
+		}
+		result, ok := out.(*ListResult)
+		if !ok {
+			return "", fmt.Errorf("unexpected list result type %T", out)
+		}
+
+		var returnYaml bytes.Buffer
+		if err = yaml.NewEncoder(&returnYaml).Encode(result.Items); err != nil {
+			return "", err
+		}
+
+		return returnYaml.String(), nil
+	}
+}
+
 func (r *Service) CreateItem(gvk schema.GroupVersionKind, scope v1.ResourceScope) graphql.FieldResolveFn {
 	return func(p graphql.ResolveParams) (any, error) {
 		ctx, span := otel.Tracer("").Start(p.Context, "CreateItem", trace.WithAttributes(attribute.String("kind", gvk.Kind)))
